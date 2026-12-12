@@ -1,8 +1,9 @@
 import {dashboardOrigin} from '../../lib/auth.mjs';
-import {exchangeGrant,oauthEnabled} from '../../lib/mcp-oauth.mjs';
+import {exchangeGrant,oauthEnabled,publicOAuthHeaders} from '../../lib/mcp-oauth.mjs';
 
 export default async function handler(req,res){
-  res.setHeader('Cache-Control','no-store');
+  publicOAuthHeaders(res,'POST');
+  if(req.method==='OPTIONS')return res.status(204).end();
   res.setHeader('Pragma','no-cache');
   const issuer=dashboardOrigin(req);
   if(!issuer||!oauthEnabled())return res.status(404).end();

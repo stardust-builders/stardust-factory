@@ -84,9 +84,11 @@ For an existing installation, set the new hosted variables and release configura
 
 See the [release runbook](../.github/release.md) for hosted deployments.
 
-### Connect ChatGPT to the hosted Factory
+### Connect an MCP client to the hosted Factory
 
-Create a custom app in ChatGPT's developer mode. Use your hosted endpoint, for example `https://factory.example.com/api/mcp`, and choose OAuth with Client ID Metadata (CIMD). Sign in with the Google account configured as `FACTORY_OWNER_EMAIL` and approve the connection. The consent screen grants ticket creation and read access. Existing approval and merge controls stay in the Control Room.
+The hosted MCP endpoint supports public OAuth clients that use Client ID Metadata Documents (CIMD) or Dynamic Client Registration, with S256 PKCE and HTTPS or loopback callbacks. Sign in with the Google account configured as `FACTORY_OWNER_EMAIL` and approve the connection.
+
+For ChatGPT, create a custom app in developer mode. Use your hosted endpoint, for example `https://factory.example.com/api/mcp`, and choose OAuth with Client ID Metadata (CIMD). The consent screen grants ticket creation and read access. Existing approval and merge controls stay in the Control Room.
 
 | Tool | What it does |
 | --- | --- |

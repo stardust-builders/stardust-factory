@@ -1,6 +1,10 @@
 import {dashboardOrigin,verify} from '../../lib/auth.mjs';
 import {authorizeIntent,createIntent,oauthEnabled,ownerEmail,readIntent} from '../../lib/mcp-oauth.mjs';
 
+const escapeHtml=value=>value.replace(/[&<>"']/g,char=>({
+  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+}[char]));
+
 export default async function handler(req,res){
   res.setHeader('Cache-Control','no-store');
   res.setHeader('Referrer-Policy','no-referrer');
@@ -15,7 +19,7 @@ export default async function handler(req,res){
     const form=typeof body==='string'?Object.fromEntries(new URLSearchParams(body)):body;
     const request=req.method==='POST'?form?.intent:req.query.intent ?? await createIntent(req.query,issuer);
     const intent=await readIntent(request,issuer);
-    if(!intent)return res.status(400).send('Invalid or expired ChatGPT authorization request.');
+    if(!intent)return res.status(400).send('Invalid or expired authorization request.');
     if((await verify(req,'session',issuer))?.email!==ownerEmail()){
       if(req.method==='POST')return res.status(401).send('Sign in to Factory and try connecting again.');
       return res.redirect(302,'/api/auth/login?mcp='+encodeURIComponent(request));
@@ -23,14 +27,17 @@ export default async function handler(req,res){
     if(req.method==='POST'){
       return res.redirect(303,await authorizeIntent(intent,issuer,form.choice==='allow'));
     }
+    const host=new URL(intent.redirect_uri).host;
+    const client=escapeHtml(intent.client_name||host);
     res.setHeader('Content-Type','text/html; charset=utf-8');
     return res.send(`<!doctype html><html lang="en"><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Connect ChatGPT to Software Factory</title>
-      <main><h1>Connect ChatGPT to Software Factory</h1>
-      <p>Allow ChatGPT to create tickets and read ticket details and statuses.</p>
+      <title>Connect ${client} to Software Factory</title>
+      <main><h1>Connect ${client} to Software Factory</h1>
+      <p>Allow ${client} to create tickets and read ticket details and statuses.</p>
+      <p>You will be sent back to <strong>${escapeHtml(host)}</strong>.</p>
       <form method="post" action="/api/mcp-oauth/authorize">
-      <input type="hidden" name="intent" value="${request}">
+      <input type="hidden" name="intent" value="${escapeHtml(request)}">
       <button name="choice" value="allow">Allow</button>
       <button name="choice" value="deny">Deny</button></form></main></html>`);
   } catch(error) {
