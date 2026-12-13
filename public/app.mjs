@@ -751,6 +751,8 @@ function detail(task) {
 
 // Review ids this tab already acted on, so a cancel cannot be sent twice while the runner catches up.
 const sentReviews = new Set();
+// Unsent reply drafts in the phone sheet, kept per task so switching cards or closing the sheet never loses them.
+const sheetDrafts = new Map();
 const canReview = task => task?.station === 'needs' && task.review && !task.reviewQueued && !task.commentPending &&
   task.status === 'Awaiting Approval' && !sentReviews.has(task.review.id);
 const canWithdraw = task => task?.station === 'merging' && task.canWithdraw && task.review?.id;
@@ -1193,7 +1195,6 @@ function drawSheet() {
   if (pr && !compact) head.append(pr);
   const body = $('sheet-body');
   const scroll = body.dataset.key === task.key ? body.scrollTop : 0;
-  const draft = body.dataset.key === task.key ? $('sheet-reply')?.value : undefined;
   detailHost = body;
   body.replaceChildren(...detail(task));
   body.dataset.key = task.key;
@@ -1202,27 +1203,31 @@ function drawSheet() {
   actions.className = 'sheet-actions';
   actions.replaceChildren();
   const replyToRunner = canReply(task);
-  if (canReview(task) || replyToRunner) {
-    if (ui.replying) {
-      const reply = el('textarea', '', 'sheet-reply');
-      reply.rows = 3;
-      reply.maxLength = 4000;
-      reply.placeholder = replyToRunner ? 'What should the runner know?' : 'What should change? Use the mic to dictate.';
-      reply.setAttribute('aria-label', replyToRunner ? 'Reply to the runner' : 'Requested changes');
-      reply.id = 'sheet-reply';
-      body.append(reply);
-      if (draft === undefined) requestAnimationFrame(() => reply.focus());
-      else reply.value = draft;
+  const composer = $('sheet-composer');
+  const reply = $('sheet-reply');
+  const compose = ui.replying && (canReview(task) || replyToRunner);
+  // The composer is pinned outside the scrollable body and is never rebuilt, so a background refresh keeps the keyboard, the caret and the draft in place.
+  const opening = composer.hidden && compose;
+  composer.hidden = !compose;
+  if (compose) {
+    reply.placeholder = replyToRunner ? 'What should the runner know?' : 'What should change? Use the mic to dictate.';
+    reply.setAttribute('aria-label', replyToRunner ? 'Reply to the runner' : 'Requested changes');
+    if (reply.dataset.key !== task.key) {
+      reply.value = sheetDrafts.get(task.key) || '';
+      reply.dataset.key = task.key;
     }
-    const changes = el('button', ui.replying ? 'Send' : replyToRunner ? 'Reply' : 'Changes', replyToRunner ? 'btn primary' : 'btn');
+    if (opening) requestAnimationFrame(() => reply.focus());
+  }
+  if (canReview(task) || replyToRunner) {
+    const changes = el('button', ui.replying ? 'Send' : replyToRunner ? 'Reply' : 'Changes', ui.replying || replyToRunner ? 'btn primary' : 'btn');
     changes.type = 'button';
     changes.onclick = () => {
       if (!ui.replying) { ui.replying = true; return drawSheet(); }
-      const note = $('sheet-reply')?.value.trim();
-      if (!note) return $('sheet-reply')?.focus();
+      const note = reply.value.trim();
+      if (!note) return reply.focus();
       review(task, 'comment', note, 'left');
     };
-    const approve = el('button', ui.replying ? 'Cancel' : 'Approve & merge', 'btn primary');
+    const approve = el('button', ui.replying ? 'Cancel' : 'Approve & merge', ui.replying ? 'btn' : 'btn primary');
     approve.type = 'button';
     approve.onclick = () => {
       if (ui.replying) { ui.replying = false; return drawSheet(); }
@@ -1244,6 +1249,7 @@ function drawSheet() {
 function flySheet(direction) {
   const sheet = $('detail-sheet');
   if (!sheet.open) return;
+  sheet.style.transform = '';
   sheet.classList.add(direction === 'left' ? 'fly-left' : 'fly-right');
   setTimeout(() => {
     sheet.classList.remove('fly-left', 'fly-right');
@@ -1398,6 +1404,11 @@ async function review(task, action, note, fly) {
     $('note').value = '';
     ui.cancelArmed = null;
     sentReviews.add(reviewId);
+    // The sent reply is picked up by the runner: drop the phone draft and let the keyboard close as the sheet moves on.
+    sheetDrafts.delete(task.key);
+    ui.replying = false;
+    $('sheet-reply').value = '';
+    $('sheet-reply').blur();
     const next = needs().find(item => item.key !== task.key && canReview(item));
     drawAll();
     if (desktop.matches && next) { select(next.key); writeTaskReference(next, {replace: true}); drawAll(); }
@@ -1620,7 +1631,9 @@ function drawAll() {
   drawPanel();
   drawDock();
   drawFloor();
-  if ($('detail-sheet').open) drawSheet();
+  // Keep the active comment and its surrounding card stable during live updates.
+  // The latest task state is still used when the operator sends the comment.
+  if ($('detail-sheet').open && !ui.replying) drawSheet();
   drawInsights();
 }
 
@@ -1802,6 +1815,20 @@ for (const tab of document.querySelectorAll('[data-tab]')) tab.onclick = () => {
 for (const button of document.querySelectorAll('[data-close]')) button.onclick = () => $(button.dataset.close).close();
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+}
+// The phone reply box: keep the draft per task, and lift the sheet above the keyboard, which overlays the layout viewport on phones.
+$('sheet-reply').addEventListener('input', () => {
+  if (ui.sheetKey) sheetDrafts.set(ui.sheetKey, $('sheet-reply').value);
+});
+if (window.visualViewport) {
+  const viewport = window.visualViewport;
+  const liftSheet = () => {
+    const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+    $('detail-sheet').style.transform = document.activeElement === $('sheet-reply') && covered ? 'translateY(' + -covered + 'px)' : '';
+  };
+  viewport.addEventListener('resize', liftSheet);
+  $('sheet-reply').addEventListener('focus', liftSheet);
+  $('sheet-reply').addEventListener('blur', liftSheet);
 }
 $('detail-sheet').addEventListener('close', () => {
   if ($('detail-sheet').open) return;
