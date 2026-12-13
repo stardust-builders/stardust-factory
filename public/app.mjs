@@ -481,7 +481,13 @@ function proofStage(entries, visible, id) {
   main.dataset.key = key;
   main.classList.toggle('kept', Boolean(shown));
   const stage = el('div', '', 'proof-stage');
-  stage.append(main, el('span', proofLabel(block), 'stage-caption'));
+  const bar = el('div', '', 'stage-bar');
+  const enlarge = el('button', 'View larger ⤢', 'btn stage-enlarge');
+  enlarge.type = 'button';
+  enlarge.setAttribute('aria-label', 'View ' + proofLabel(block) + ' larger');
+  enlarge.onclick = () => openProof(all, media[index]);
+  bar.append(el('span', proofLabel(block), 'stage-caption'), enlarge);
+  stage.append(bar, main);
   // After the user switches side or picks another proof, bring the stage into view in its scroll area.
   if (ui.showProof) {
     const reveal = () => stage.scrollIntoView({block: 'nearest'});
