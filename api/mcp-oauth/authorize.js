@@ -1,6 +1,7 @@
 import {dashboardOrigin,verify} from '../../lib/auth.mjs';
-import {authorizeIntent,createIntent,oauthEnabled,ownerEmail,readIntent} from '../../lib/mcp-oauth.mjs';
+import {authorizeIntent,chatgptClient,createIntent,isCimdClient,oauthEnabled,ownerEmail,readIntent} from '../../lib/mcp-oauth.mjs';
 
+const consentSessionAge=15*60;
 const escapeHtml=value=>value.replace(/[&<>"']/g,char=>({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
 }[char]));
@@ -22,7 +23,9 @@ export default async function handler(req,res){
     const request=req.method==='POST'?form?.intent:req.query.intent ?? await createIntent(req.query,issuer);
     const intent=await readIntent(request,issuer);
     if(!intent)return res.status(400).send('Invalid or expired authorization request.');
-    if((await verify(req,'session',issuer))?.email!==ownerEmail()){
+    const session=await verify(req,'session',issuer);
+    const age=Math.floor(Date.now()/1000)-session?.iat;
+    if(session?.email!==ownerEmail()||!Number.isInteger(session?.iat)||age<0||age>=consentSessionAge){
       if(req.method==='POST')return res.status(401).send('Sign in to Factory and try connecting again.');
       return res.redirect(302,'/api/auth/login?mcp='+encodeURIComponent(request));
     }
@@ -30,14 +33,20 @@ export default async function handler(req,res){
       return res.redirect(303,await authorizeIntent(intent,issuer,form.choice==='allow'));
     }
     const host=new URL(intent.redirect_uri).host;
-    const client=escapeHtml(intent.client_name||host);
+    const cimd=isCimdClient(intent.client_id);
+    const clientHost=cimd?new URL(intent.client_id).host:host;
+    const client=escapeHtml(intent.client_id===chatgptClient?`ChatGPT (${clientHost})`:clientHost);
+    const clientName=!cimd&&intent.client_name
+      ?`<p>The app calls itself &quot;${escapeHtml(intent.client_name)}&quot; (not verified).</p>`:'';
     res.setHeader('Content-Type','text/html; charset=utf-8');
     return res.send(`<!doctype html><html lang="en"><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>Connect ${client} to Software Factory</title>
       <main><h1>Connect ${client} to Software Factory</h1>
       <p>Allow ${client} to create tickets and read ticket details and statuses.</p>
+      ${clientName}
       <p>You will be sent back to <strong>${escapeHtml(host)}</strong>.</p>
+      <p>Only allow this if you just started connecting an app to Factory yourself.</p>
       <form method="post" action="/api/mcp-oauth/authorize">
       <input type="hidden" name="intent" value="${escapeHtml(request)}">
       <button name="choice" value="allow">Allow</button>
