@@ -181,3 +181,9 @@ export function findTaskByReference(tasks, reference) {
   const matches = tasks.filter(task => taskLabel(task).toUpperCase() === label || legacyTaskLabel(task).toUpperCase() === label);
   if (matches.length === 1) return matches[0];
 }
+
+export function minutesSince(at, now = Date.now()) {
+  if (at == null || at === '') return null;
+  const timestamp = typeof at === 'number' ? at : Date.parse(at);
+  return Number.isFinite(timestamp) ? Math.max(0, Math.floor((now - timestamp) / 60000)) : null;
+}

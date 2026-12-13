@@ -1,5 +1,5 @@
 import {capacityTone, day, report} from './report.mjs';
-import {STATIONS, estimateCost, formatCost, modelLabel, parseProof, stationOf, isErrored, taskAttention, mergeStatus, taskTextBlocks, taskLabel, findTaskByReference} from './board.mjs';
+import {minutesSince, STATIONS, estimateCost, formatCost, modelLabel, parseProof, stationOf, isErrored, taskAttention, mergeStatus, taskTextBlocks, taskLabel, findTaskByReference} from './board.mjs';
 import {crane as makeCrane, smith} from './figures.mjs';
 import {createProofViewer, proofLabel} from './proof-viewer.mjs';
 
@@ -191,9 +191,6 @@ const selectedTask = () => tasks.find(task => task.key === ui.selected);
 const needs = () => tasks.filter(task => !task.linkedOnly && task.station === 'needs');
 
 // ---------- Small helpers ----------
-function minutesSince(at) {
-  return at ? Math.max(0, Math.round((Date.now() - at) / 60000)) : null;
-}
 function duration(minutes) {
   if (minutes == null) return '';
   if (minutes < 60) return minutes + 'm';
@@ -1704,7 +1701,7 @@ async function refresh() {
 // ---------- Keyboard ----------
 const helpGroups = [
   ['MOVE', [['← →', 'Column'], ['↑ ↓', 'Card'], ['1–5', 'Jump to column'], ['J / K', 'Next / prev needs-you'], ['T V M', 'Tokens · Velocity · Routing'], ['P', 'Show / hide panel']]],
-  ['ACT', [['N  ⌘K', 'New task'], ['A', 'Approve & merge'], ['R  ⏎', 'Request changes'], ['⌘⏎', 'Send'], ['O', 'Open live session'], ['X X', 'Cancel request']]],
+  ['ACT', [['⌘K', 'New task'], ['A', 'Approve & merge'], ['R  ⏎', 'Request changes'], ['⌘⏎', 'Send'], ['O', 'Open live session'], ['X X', 'Cancel request']]],
   ['PROOF', [['B', 'Before ↔ after'], ['← →', 'Browse in proof viewer'], ['+ − 0', 'Zoom or fit in proof viewer'], ['S', 'Sound on / off'], ['Esc', 'Close / leave field']]]
 ];
 $('help-grid').replaceChildren(...helpGroups.map(([name, keys]) => {
@@ -1740,7 +1737,6 @@ document.addEventListener('keydown', event => {
   if ($('help').open || $('insights').open || !snapshot) return;
   const task = selectedTask();
   switch (key) {
-    case 'n': case 'N': event.preventDefault(); return openPalette();
     case 's': ui.sound = !ui.sound; localStorage.setItem('factory-sound', ui.sound ? 'on' : 'off'); return drawHeader();
     case 'ArrowLeft': case 'h': event.preventDefault(); return nav(-1, 0);
     case 'ArrowRight': case 'l': event.preventDefault(); return nav(1, 0);
