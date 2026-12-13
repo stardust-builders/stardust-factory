@@ -7,12 +7,14 @@ const escapeHtml=value=>value.replace(/[&<>"']/g,char=>({
 
 export default async function handler(req,res){
   res.setHeader('Cache-Control','no-store');
-  res.setHeader('Referrer-Policy','no-referrer');
+  // same-origin keeps the form's Origin header; no-referrer makes browsers send "Origin: null" on the POST.
+  res.setHeader('Referrer-Policy','same-origin');
   res.setHeader('Content-Security-Policy',"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
   const issuer=dashboardOrigin(req);
   if(!issuer||!oauthEnabled())return res.status(404).end();
   if(req.method!=='GET'&&req.method!=='POST')return res.status(405).end();
-  if(req.method==='POST'&&req.headers.origin!==issuer)return res.status(403).end();
+  const sameOrigin=req.headers.origin===issuer||(req.headers.origin==='null'&&req.headers['sec-fetch-site']==='same-origin');
+  if(req.method==='POST'&&!sameOrigin)return res.status(403).end();
 
   try {
     const body=Buffer.isBuffer(req.body)?req.body.toString('utf8'):req.body;
