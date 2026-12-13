@@ -1,16 +1,13 @@
 import {dashboardOrigin,verify} from '../../lib/auth.mjs';
 import {authorizeIntent,chatgptClient,createIntent,isCimdClient,oauthEnabled,ownerEmail,readIntent} from '../../lib/mcp-oauth.mjs';
+import {escapeHtml,page} from '../../lib/consent-page.mjs';
 
 const consentSessionAge=15*60;
-const escapeHtml=value=>value.replace(/[&<>"']/g,char=>({
-  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-}[char]));
 
 export default async function handler(req,res){
   res.setHeader('Cache-Control','no-store');
   // same-origin keeps the form's Origin header; no-referrer makes browsers send "Origin: null" on the POST.
   res.setHeader('Referrer-Policy','same-origin');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
   const issuer=dashboardOrigin(req);
   if(!issuer||!oauthEnabled())return res.status(404).end();
   if(req.method!=='GET'&&req.method!=='POST')return res.status(405).end();
@@ -22,37 +19,45 @@ export default async function handler(req,res){
     const form=typeof body==='string'?Object.fromEntries(new URLSearchParams(body)):body;
     const request=req.method==='POST'?form?.intent:req.query.intent ?? await createIntent(req.query,issuer);
     const intent=await readIntent(request,issuer);
-    if(!intent)return res.status(400).send('Invalid or expired authorization request.');
+    if(!intent)return page(res,{status:400,title:'Authorization request invalid',heading:'Authorization request invalid',
+      bodyHtml:'<p>Invalid or expired authorization request.</p>'});
     const session=await verify(req,'session',issuer);
     const age=Math.floor(Date.now()/1000)-session?.iat;
     if(session?.email!==ownerEmail()||!Number.isInteger(session?.iat)||age<0||age>=consentSessionAge){
-      if(req.method==='POST')return res.status(401).send('Sign in to Factory and try connecting again.');
+      if(req.method==='POST')return page(res,{status:401,title:'Sign-in required',heading:'Sign-in required',
+      bodyHtml:'<p>Sign in to Factory and try connecting again.</p>'});
       return res.redirect(302,'/api/auth/login?mcp='+encodeURIComponent(request));
     }
     if(req.method==='POST'){
-      return res.redirect(303,await authorizeIntent(intent,issuer,form.choice==='allow'));
+      // Navigate from a new document so form-action stays same-origin.
+      const allowed=form.choice==='allow';
+      const callback=new URL(await authorizeIntent(intent,issuer,allowed));
+      const heading=allowed?'Connected':'Request denied';
+      res.setHeader('Referrer-Policy','no-referrer');
+      return page(res,{title:heading,heading,refreshUrl:callback.href,
+        bodyHtml:`<p>Returning to <b>${escapeHtml(callback.host)}</b>…</p>
+        <a class="button primary" href="${escapeHtml(callback.href)}">Continue</a>`});
     }
     const host=new URL(intent.redirect_uri).host;
     const cimd=isCimdClient(intent.client_id);
     const clientHost=cimd?new URL(intent.client_id).host:host;
-    const client=escapeHtml(intent.client_id===chatgptClient?`ChatGPT (${clientHost})`:clientHost);
+    const client=intent.client_id===chatgptClient?`ChatGPT (${clientHost})`:clientHost;
     const clientName=!cimd&&intent.client_name
-      ?`<p>The app calls itself &quot;${escapeHtml(intent.client_name)}&quot; (not verified).</p>`:'';
-    res.setHeader('Content-Type','text/html; charset=utf-8');
-    return res.send(`<!doctype html><html lang="en"><meta charset="utf-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Connect ${client} to Software Factory</title>
-      <main><h1>Connect ${client} to Software Factory</h1>
-      <p>Allow ${client} to create tickets and read ticket details and statuses.</p>
+      ?`<p class="muted">The app calls itself &quot;${escapeHtml(intent.client_name)}&quot; (not verified).</p>`:'';
+    return page(res,{title:`Connect ${client} to Software Factory`,heading:client,label:'Connect an app',
+      bodyHtml:`<p>Create tickets and read ticket details and statuses.</p>
+      <p>You will be sent back to <b>${escapeHtml(host)}</b>.</p>
       ${clientName}
-      <p>You will be sent back to <strong>${escapeHtml(host)}</strong>.</p>
-      <p>Only allow this if you just started connecting an app to Factory yourself.</p>
+      <p class="warning">Only allow this if you just started connecting an app to Factory yourself.</p>
       <form method="post" action="/api/mcp-oauth/authorize">
-      <input type="hidden" name="intent" value="${escapeHtml(request)}">
-      <button name="choice" value="allow">Allow</button>
-      <button name="choice" value="deny">Deny</button></form></main></html>`);
+        <input type="hidden" name="intent" value="${escapeHtml(request)}">
+        <button class="button primary" name="choice" value="allow">Allow</button>
+        <button class="button secondary" name="choice" value="deny">Deny</button>
+      </form>
+      <p class="owner muted">Signed in as the Factory owner</p>`});
   } catch(error) {
     console.error('Factory MCP OAuth authorize failed',error.name);
-    return res.status(503).send('Factory authorization is temporarily unavailable.');
+    return page(res,{status:503,title:'Authorization unavailable',heading:'Authorization unavailable',
+      bodyHtml:'<p>Factory authorization is temporarily unavailable.</p>'});
   }
 }

@@ -1,12 +1,15 @@
 import {randomBytes,createHash} from 'node:crypto';
 import {callbackFor,dashboardOrigin,flowCookies,googleEnabled,sign} from '../../lib/auth.mjs';
+import {page} from '../../lib/consent-page.mjs';
 import {readIntent} from '../../lib/mcp-oauth.mjs';
 export default async function login(req,res){
  res.setHeader('Cache-Control','no-store');
  const issuer=dashboardOrigin(req);
- if(!issuer)return res.status(400).send('Open the factory dashboard on its configured domain.');
+ if(!issuer)return page(res,{status:400,title:'Dashboard domain required',heading:'Dashboard domain required',
+  bodyHtml:'<p>Open the factory dashboard on its configured domain.</p>'});
  const callback=callbackFor(issuer);
- if(!googleEnabled())return res.status(503).send('Google sign-in is awaiting configuration.');
+ if(!googleEnabled())return page(res,{status:503,title:'Sign-in unavailable',heading:'Sign-in unavailable',
+  bodyHtml:'<p>Google sign-in is awaiting configuration.</p>'});
  const state=randomBytes(24).toString('base64url'),nonce=randomBytes(24).toString('base64url'),verifier=randomBytes(48).toString('base64url');
  const challenge=createHash('sha256').update(verifier).digest('base64url');
  const mcp=await readIntent(req.query?.mcp,issuer)?req.query.mcp:undefined;
