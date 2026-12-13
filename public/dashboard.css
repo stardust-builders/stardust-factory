@@ -201,10 +201,10 @@ dialog::backdrop{background:#08070bc8;backdrop-filter:blur(3px)}
 .proof-viewer-head h2{font-size:1.125rem;overflow-wrap:anywhere}
 .proof-viewer-head p{color:var(--quiet);font-size:.875rem}
 .proof-viewer-head p:empty{display:none}
-.proof-stage{display:grid;place-items:safe center;grid-template:100% / 100%;overflow:auto;overscroll-behavior:contain;background:#0a090e}
-.proof-stage img{display:block;height:auto}
-.proof-stage video,.proof-stage audio{max-width:100%;max-height:100%}
-.proof-stage p{padding:16px;color:var(--soft);text-align:center}
+.proof-viewer .proof-stage{display:grid;place-items:safe center;grid-template:100% / 100%;overflow:auto;overscroll-behavior:contain;background:#0a090e}
+.proof-viewer .proof-stage img{display:block;height:auto}
+.proof-viewer .proof-stage video,.proof-viewer .proof-stage audio{max-width:100%;max-height:100%}
+.proof-viewer .proof-stage p{padding:16px;color:var(--soft);text-align:center}
 .proof-control-group{display:flex;align-items:center;gap:5px}
 .proof-controls>a{margin-inline-start:auto;font-size:.875rem}
 .proof-controls .btn{min-height:40px;padding-inline:10px}
@@ -657,5 +657,8 @@ dialog:focus-visible{outline:0}
 .stage-thumbs button[aria-pressed=true]{border-color:var(--violet);box-shadow:0 0 0 2px #b6a5ff33}
 .stage-thumbs img{width:100%;height:100%;object-fit:cover}
 .stage-caption{color:var(--quiet);font-size:.75rem}
+.stage-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.stage-bar .stage-caption{min-width:0;overflow-wrap:anywhere}
+.stage-enlarge{flex:none;min-height:36px;padding-inline:12px;font-size:.8125rem}
 @keyframes fxFade{from{opacity:0}to{opacity:1}}
 .stage-main.kept{animation:none}
