@@ -38,7 +38,7 @@ const pageInit = () => {
     if (event.target.closest?.('#composer [value=approve]')) setTimeout(() => document.getElementById('task-popup').close(), 160);
   }, true);
   // The viewer plays the proof recording; when the panel redraws, it keeps playing instead of flashing paused controls.
-  new MutationObserver(() => document.querySelectorAll('.stage-main video').forEach(video => {
+  new MutationObserver(() => document.querySelectorAll('video.stage-media').forEach(video => {
     if (video.dataset.demoPlay) return;
     // Playing with the pointer away looks the same as hidden controls; hiding them also skips the paused overlay while it loads.
     video.dataset.demoPlay = '1'; video.muted = true; video.loop = true; video.controls = false;
@@ -240,7 +240,7 @@ async function record() {
   const park = (x, y, ms = 700) => mobile ? page.evaluate(() => window.__c.hide())
     : page.evaluate(([px, py, d]) => window.__c.moveTo(px, py, d), [x, y, ms]).then(() => page.mouse.move(x, y));
   const playProof = scope => page.evaluate(scope => {
-    const video = document.querySelector(scope + ' .stage-main video');
+    const video = document.querySelector(scope + ' video.stage-media');
     if (!video) return;
     video.muted = true; video.loop = true;
     return video.play().catch(() => {});
@@ -276,15 +276,14 @@ async function record() {
     await page.waitForFunction(() => document.getElementById('detail-sheet').open);
     await park(330, 300, 600);
     await sleep(1400);
-    await page.evaluate(() => document.getElementById('sheet-body').scrollTo({top: 9999, behavior: 'smooth'}));
-    await sleep(900);
     mark('proof');
-    await sleep(1200);
-    await page.evaluate(() => document.querySelector('#sheet-body .stage-thumbs').scrollIntoView({block: 'end', behavior: 'smooth'}));
-    await sleep(700);
-    await click('#sheet-body .stage-thumbs button >> nth=1', {ms: 650});
-    await page.waitForSelector('#sheet-body .stage-main video', {state: 'attached'});
-    await playProof('#sheet-body');
+    await click('#sheet-stage .stage-sides button[data-side=before]', {ms: 650});
+    await sleep(1100);
+    await click('#sheet-stage .stage-sides button[data-side=after]', {ms: 600});
+    await sleep(800);
+    await click('#sheet-stage .stage-thumb >> nth=2', {ms: 650});
+    await page.waitForSelector('#sheet-stage video.stage-media', {state: 'attached'});
+    await playProof('#sheet-stage');
     await park(330, 230, 600);
     await sleep(1100);
     mark('approve');
@@ -367,28 +366,24 @@ async function record() {
 
     // d. open the review and look at the proof
     mark('open');
-    // Clicking the card opens the task in a large popup, with its proof.
+    // Clicking the card opens the review: the proof fills the screen and the task sits in the sidebar.
     await click(heroCard(), {ms: 1000});
-    await page.waitForSelector('#task-popup[open] #panel-body .proof-stage');
-    await park(1300, 520, 800);
+    await page.waitForSelector('#task-popup[open] #review-stage .stage');
+    await park(1260, 300, 800);
     await sleep(1000);
     mark('proof');
-    // Proof is shown large in the popup: Before, then After, then the recording, all in place.
-    await page.evaluate(() => document.querySelector('#panel-body .sides').scrollIntoView({block: 'start', behavior: 'smooth'}));
-    await sleep(600);
-    await click('#panel-body .sides button[data-side=before]', {ms: 650});
-    await park(1300, 520, 500);
+    // Before, then After, then the recording, all in place.
+    await click('#review-stage .stage-sides button[data-side=before]', {ms: 650});
+    await park(700, 500, 500);
     await sleep(1000);
-    await click('#panel-body .sides button[data-side=after]', {ms: 600});
-    await park(1300, 520, 500);
+    await click('#review-stage .stage-sides button[data-side=after]', {ms: 600});
+    await park(700, 500, 500);
     await sleep(800);
-    await page.evaluate(() => document.querySelector('#panel-body .stage-thumbs').scrollIntoView({block: 'end', behavior: 'smooth'}));
-    await sleep(700);
-    await click('#panel-body .stage-thumbs button >> nth=1', {ms: 700});
-    await page.waitForSelector('#panel-body .stage-main video', {state: 'attached', timeout: 5000}).catch(async e => { await page.screenshot({path: scratch + '/failure.png'}); throw e; });
+    await click('#review-stage .stage-thumb >> nth=2', {ms: 700});
+    await page.waitForSelector('#review-stage video.stage-media', {state: 'attached', timeout: 5000}).catch(async e => { await page.screenshot({path: scratch + '/failure.png'}); throw e; });
     if (!await page.evaluate(() => document.getElementById('task-popup').open)) throw new Error('The task popup closed before approval');
-    await playProof('#panel-body');
-    await park(1300, 520, 700);
+    await playProof('#review-stage');
+    await park(1300, 600, 700);
     await sleep(1100);
 
     // e. approve; it merges after CI
@@ -413,21 +408,17 @@ async function record() {
     await withSpeed('crane', async () => {
       await landed(3, 'One Connect');
     });
-    await playProof('#panel-body');
     await sleep(1200);
     mark('merge');
     await stepTo('merge');
     await sleep(300);
-    await playProof('#panel-body');
     await sleep(1100);
     mark('done');
     await withSpeed('crane', async () => {
       await stepTo('done');
       await page.waitForTimeout(150);
-      await playProof('#panel-body');
       await landed(4, 'One Connect');
     });
-    await playProof('#panel-body');
     await park(560, 600, 900);
     await sleep(2400);
 
@@ -482,8 +473,7 @@ const WIDE = {x: 0, y: 0, w: 1440};
 const cameraFor = phone => phone ? [] : [
   {at: 'type', rect: {x: 250, y: 0, w: 940}},
   {at: 'queued', rect: WIDE},
-  {at: 'open', rect: {x: 120, y: 75, w: 1200}},
-  {at: 'approve', delay: 1.0, rect: WIDE}
+  {at: 'open', rect: WIDE}
 ];
 const vertical = mobile;
 const OUT = vertical ? {width: 1080, height: 1920} : {width: 1920, height: 1200};

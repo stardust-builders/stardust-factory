@@ -434,86 +434,287 @@ function proofNodes(entries, visible = entries) {
   return [grid];
 }
 
-// The container detail() is drawing into. A redraw keeps the same proof in place instead of fading it in again or restarting its video.
-let detailHost = null;
+// ---------- Review stage: the proof, large, with notes pinned on it ----------
+// Notes pinned on proof images, per review round, until they are sent with the requested changes.
+const drafts = new Map();
+const draftOf = task => {
+  const id = task?.review?.id;
+  if (!id) return {pins: []};
+  if (!drafts.has(id)) drafts.set(id, {pins: []});
+  return drafts.get(id);
+};
+const pinnable = block => block.kind === 'image' || block.kind === 'diagram';
+const pinsOf = task => canReview(task) ? draftOf(task).pins : [];
 
-/** The selected proof, large and in place: image or looping muted video, with thumbnails to pick another. */
-function proofStage(entries, visible, id) {
-  const media = visible.filter(({block}) => block.kind !== 'text');
-  if (!media.length) return proofNodes(entries, visible);
-  if (ui.pickFor !== id) { ui.pickFor = id; ui.pick = 0; }
-  const index = Math.min(ui.pick, media.length - 1);
-  const {block} = media[index];
-  const all = entries.filter(({block}) => block.kind !== 'text');
-  const key = id + '|' + index + '|' + block.src;
-  const shown = [...(detailHost?.querySelectorAll('.stage-main') || [])].find(node => node.dataset.key === key);
-  let main;
-  if (block.kind === 'video' && shown) {
-    main = shown;
-  } else if (block.kind === 'video') {
-    main = el('div', '', 'stage-main');
-    const video = el('video');
+function reviewMedia(task) {
+  if (!task?.review) return [];
+  return proofEntries(parseProof(task.review.proof, task.review.summary)).filter(({block}) => block.kind !== 'text');
+}
+
+/** The proof on show. A newly opened review starts on its first After proof. */
+function pickFor(task, media) {
+  if (ui.pickFor !== task.key) {
+    ui.pickFor = task.key;
+    ui.pick = Math.max(0, media.findIndex(entry => entry.side === 'After'));
+    ui.pinMode = false;
+    ui.pinDraft = null;
+  }
+  return Math.max(0, Math.min(ui.pick, media.length - 1));
+}
+
+function showProof(task, index) {
+  pickFor(task, reviewMedia(task));
+  ui.pick = index;
+  ui.pinDraft = null;
+  drawDetailViews();
+}
+
+/** B: the matching proof on the other side. */
+function flipSide(task) {
+  const media = reviewMedia(task);
+  if (!media.length) return;
+  const current = media[pickFor(task, media)];
+  const same = media.filter(entry => entry.side === current.side);
+  const other = media.filter(entry => entry.side !== current.side);
+  if (other.length) showProof(task, media.indexOf(other[Math.min(same.indexOf(current), other.length - 1)]));
+}
+
+function stepProof(task, offset) {
+  const media = reviewMedia(task);
+  const index = pickFor(task, media) + offset;
+  if (index >= 0 && index < media.length) showProof(task, index);
+}
+
+function togglePins(task, on = !ui.pinMode) {
+  if (!canReview(task)) return;
+  pickFor(task, reviewMedia(task));
+  ui.pinMode = on;
+  ui.pinDraft = null;
+  drawDetailViews();
+}
+
+function removePin(task, pin) {
+  const draft = draftOf(task);
+  draft.pins = draft.pins.filter(item => item !== pin);
+  drawDetailViews();
+}
+
+/** The requested changes as one message: what was typed, then each pinned note with where it sits on which proof. */
+function changesNote(task, typed) {
+  const where = (x, y) => (y < 34 ? 'top' : y < 67 ? 'middle' : 'bottom') + ' ' + (x < 34 ? 'left' : x < 67 ? 'center' : 'right');
+  const pins = pinsOf(task).map((pin, i) => (i + 1) + '. ' + pin.text + '\n   Pinned on the ' + pin.side.toLowerCase() + ' proof "' + pin.label +
+    '", ' + where(pin.x, pin.y) + ' (' + Math.round(pin.x) + '% from left, ' + Math.round(pin.y) + '% from top).');
+  return [typed, ...pins].filter(Boolean).join('\n\n');
+}
+
+function pinMark(number, pin, fresh) {
+  const mark = el('span', String(number), 'pin' + (fresh ? ' fresh' : ''));
+  mark.style.left = pin.x + '%';
+  mark.style.top = pin.y + '%';
+  mark.setAttribute('aria-hidden', 'true');
+  return mark;
+}
+
+function pinForm(task, entry, spot, number) {
+  const form = el('form', '', 'pin-pop');
+  form.style.left = 'clamp(0px, calc(' + spot.x + '% - 140px), calc(100% - min(280px, 100%)))';
+  if (spot.y < 62) form.style.top = 'calc(' + spot.y + '% + 14px)';
+  else form.style.bottom = 'calc(' + (100 - spot.y) + '% + 34px)';
+  const field = el('textarea');
+  field.rows = 2;
+  field.maxLength = 1000;
+  field.placeholder = 'What should change here?';
+  field.setAttribute('aria-label', 'Note ' + number);
+  const row = el('div', '', 'pin-pop-actions');
+  const cancel = el('button', 'Cancel', 'btn ghost');
+  cancel.type = 'button';
+  const add = el('button', 'Add note', 'btn primary');
+  add.type = 'submit';
+  row.append(cancel, add);
+  form.append(field, row);
+  const close = () => { ui.pinDraft = null; drawDetailViews(); };
+  cancel.onclick = close;
+  form.onclick = event => event.stopPropagation();
+  form.onsubmit = event => {
+    event.preventDefault();
+    const text = field.value.trim();
+    if (!text) return field.focus();
+    draftOf(task).pins.push({src: entry.block.src, side: entry.side, label: proofLabel(entry.block), x: spot.x, y: spot.y, text});
+    ui.pinDraft = null;
+    drawDetailViews();
+  };
+  field.onkeydown = event => {
+    // The field leaves the page on submit, so keep these keys from reaching the page's shortcuts.
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+    else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); form.requestSubmit(); }
+  };
+  requestAnimationFrame(() => field.focus({preventScroll: true}));
+  return form;
+}
+
+function stageMedia(block, label) {
+  if (pinnable(block)) {
+    const image = el('img', '', 'stage-media');
+    image.src = block.src;
+    image.alt = label;
+    image.referrerPolicy = 'no-referrer';
+    image.draggable = false;
+    return image;
+  }
+  if (block.kind === 'video') {
+    const video = el('video', '', 'stage-media');
     video.src = block.src;
-    video.muted = true;
-    video.loop = true;
-    video.autoplay = true;
-    video.controls = true;
-    video.playsInline = true;
+    video.muted = video.loop = video.autoplay = video.controls = video.playsInline = true;
     video.setAttribute('muted', '');
     video.setAttribute('playsinline', '');
-    video.setAttribute('aria-label', proofLabel(block));
-    main.append(video);
-  } else if (block.kind === 'image' || block.kind === 'diagram') {
-    main = el('button', '', 'stage-main');
-    main.type = 'button';
-    main.setAttribute('aria-label', proofLabel(block) + ', open full screen');
-    const image = el('img');
-    image.src = block.src;
-    image.alt = proofLabel(block);
-    image.referrerPolicy = 'no-referrer';
-    main.append(image);
-    main.onclick = () => openProof(all, media[index]);
-  } else {
-    main = el('button', proofLabel(block), 'stage-main file');
-    main.type = 'button';
-    main.onclick = () => openProof(all, media[index]);
+    video.setAttribute('aria-label', label);
+    return video;
   }
-  main.dataset.key = key;
-  main.classList.toggle('kept', Boolean(shown));
-  const stage = el('div', '', 'proof-stage');
-  const bar = el('div', '', 'stage-bar');
-  const enlarge = el('button', 'View larger ⤢', 'btn stage-enlarge');
-  enlarge.type = 'button';
-  enlarge.setAttribute('aria-label', 'View ' + proofLabel(block) + ' larger');
-  enlarge.onclick = () => openProof(all, media[index]);
-  bar.append(el('span', proofLabel(block), 'stage-caption'), enlarge);
-  stage.append(bar, main);
-  // After the user switches side or picks another proof, bring the stage into view in its scroll area.
-  if (ui.showProof) {
-    const reveal = () => stage.scrollIntoView({block: 'nearest'});
-    requestAnimationFrame(reveal);
-    main.querySelector('img')?.addEventListener('load', reveal, {once: true});
+  return el('span', label, 'stage-media file');
+}
+
+/** Draws the proof stage into host. Returns false when the task has no proof media. Unchanged stages are left alone, so videos keep playing. */
+function drawStage(task, host) {
+  const media = reviewMedia(task);
+  if (!media.length) {
+    host.replaceChildren();
+    host.dataset.sig = '';
+    return false;
   }
+  const index = pickFor(task, media);
+  const entry = media[index];
+  const {block} = entry;
+  const label = proofLabel(block);
+  const reviewing = canReview(task);
+  const pinning = reviewing && ui.pinMode && pinnable(block);
+  const all = pinsOf(task);
+  const sig = JSON.stringify([task.key, task.review.id, index, block.src, media.length, pinning, ui.pinDraft, all, reviewing, desktop.matches]);
+  if (host.dataset.sig === sig) return true;
+  const kept = host.querySelector('.stage-media');
+  const mediaNode = kept?.dataset.src === block.src ? kept : stageMedia(block, label);
+  mediaNode.dataset.src = block.src;
+
+  const root = el('div', '', 'stage' + (pinning ? ' pinning' : ''));
+  const top = el('div', '', 'stage-top');
+  const left = el('div', '', 'stage-left');
+  if (media.some(item => item.side === 'Before')) {
+    const sides = el('div', '', 'stage-sides');
+    sides.setAttribute('role', 'group');
+    sides.setAttribute('aria-label', 'Proof side');
+    for (const side of ['Before', 'After']) {
+      const button = el('button', side);
+      button.type = 'button';
+      button.dataset.side = side.toLowerCase();
+      button.setAttribute('aria-pressed', String(entry.side === side));
+      button.onclick = () => { if (entry.side !== side) flipSide(task); };
+      sides.append(button);
+    }
+    left.append(sides, el('kbd', 'B', 'desktop-only'));
+  }
+  left.append(el('span', label, 'stage-label'));
+  const right = el('div', '', 'stage-right');
+  if (reviewing && pinnable(block)) {
+    const pin = el('button', pinning ? (desktop.matches ? 'Click the proof to pin a note' : 'Tap the proof to pin a note') : '✎ Comment', 'stage-tool' + (pinning ? ' on' : ''));
+    pin.type = 'button';
+    pin.setAttribute('aria-pressed', String(pinning));
+    pin.append(el('kbd', 'C', 'desktop-only'));
+    pin.onclick = () => togglePins(task);
+    right.append(pin);
+  }
+  const zoom = el('button', '⤢', 'stage-tool square');
+  zoom.type = 'button';
+  zoom.setAttribute('aria-label', 'Open ' + label + ' full screen');
+  zoom.onclick = () => openProof(media, entry);
+  right.append(zoom);
+  top.append(left, right);
+
+  const canvas = el('div', '', 'stage-canvas');
+  const fit = el('div', '', 'stage-fit');
+  const shot = el('div', '', 'stage-shot');
+  shot.append(mediaNode);
+  for (const pin of all) if (pin.src === block.src) shot.append(pinMark(all.indexOf(pin) + 1, pin));
+  if (pinning && ui.pinDraft?.src === block.src) shot.append(pinMark(all.length + 1, ui.pinDraft, true), pinForm(task, entry, ui.pinDraft, all.length + 1));
+  if (block.kind !== 'video') {
+    shot.classList.add('clickable');
+    shot.onclick = event => {
+      if (!pinning) return openProof(media, entry);
+      const box = mediaNode.getBoundingClientRect();
+      if (!box.width || !box.height) return;
+      const x = Math.max(0, Math.min(100, (event.clientX - box.left) / box.width * 100));
+      const y = Math.max(0, Math.min(100, (event.clientY - box.top) / box.height * 100));
+      ui.pinDraft = {src: block.src, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10};
+      drawDetailViews();
+    };
+  }
+  fit.append(shot);
+  canvas.append(fit);
+  // Swipe between proofs on touch screens.
+  let touch;
+  canvas.addEventListener('touchstart', event => { touch = event.touches.length === 1 ? event.touches[0] : null; }, {passive: true});
+  canvas.addEventListener('touchend', event => {
+    const end = event.changedTouches[0];
+    if (!touch || !end) return;
+    const dx = end.clientX - touch.clientX, dy = end.clientY - touch.clientY;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) stepProof(task, dx < 0 ? 1 : -1);
+    touch = null;
+  });
+  root.append(top, canvas);
+
   if (media.length > 1) {
-    const thumbs = el('div', '', 'stage-thumbs');
-    media.forEach((entry, i) => {
-      const thumb = el('button');
+    const strip = el('div', '', 'stage-strip');
+    media.forEach((item, i) => {
+      const thumb = el('button', '', 'stage-thumb');
       thumb.type = 'button';
       thumb.setAttribute('aria-pressed', String(i === index));
-      thumb.setAttribute('aria-label', proofLabel(entry.block));
-      if (entry.block.kind === 'image' || entry.block.kind === 'diagram') {
+      thumb.setAttribute('aria-label', item.side + ': ' + proofLabel(item.block));
+      const frame = el('span', '', 'thumb-frame');
+      if (pinnable(item.block)) {
         const image = el('img');
-        image.src = entry.block.src;
+        image.src = item.block.src;
         image.alt = '';
         image.loading = 'lazy';
-        thumb.append(image);
-      } else thumb.textContent = entry.block.kind === 'video' ? '▶' : 'File';
-      thumb.onclick = () => { ui.pick = i; ui.showProof = true; drawDetailViews(); ui.showProof = false; };
-      thumbs.append(thumb);
+        image.referrerPolicy = 'no-referrer';
+        frame.append(image);
+      } else frame.append(el('span', item.block.kind === 'video' ? '▶' : 'File', 'thumb-icon'));
+      const count = all.filter(pin => pin.src === item.block.src).length;
+      if (count) frame.append(el('b', String(count), 'thumb-pins'));
+      thumb.append(frame, el('span', item.side, 'thumb-label'));
+      thumb.onclick = () => showProof(task, i);
+      strip.append(thumb);
     });
-    stage.append(thumbs);
+    strip.append(el('span', (index + 1) + ' / ' + media.length, 'stage-count'));
+    root.append(strip);
   }
-  return [stage, ...visible.filter(({block}) => block.kind === 'text').map(({block}) => el('p', block.text))];
+  host.replaceChildren(root);
+  host.dataset.sig = sig;
+  // Keep a playing video going: re-inserting it can pause it.
+  if (mediaNode === kept && mediaNode.tagName === 'VIDEO' && mediaNode.paused) mediaNode.play?.().catch(() => {});
+  return true;
+}
+
+/** Pinned notes, listed where the changes are written. */
+function pinList(task) {
+  const pins = pinsOf(task);
+  const media = reviewMedia(task);
+  return pins.map((pin, i) => {
+    const item = el('li', '', 'pin-note');
+    const go = el('button', '', 'pin-note-go');
+    go.type = 'button';
+    go.append(el('span', String(i + 1), 'pin-badge'));
+    const text = el('span');
+    text.append(el('span', pin.text), el('small', pin.side + ' · ' + pin.label));
+    go.append(text);
+    go.onclick = () => {
+      const index = media.findIndex(entry => entry.block.src === pin.src);
+      if (index >= 0) showProof(task, index);
+    };
+    const remove = el('button', '×', 'pin-remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', 'Remove note ' + (i + 1));
+    remove.onclick = () => removePin(task, pin);
+    item.append(go, remove);
+    return item;
+  });
 }
 
 function message(entry) {
@@ -581,61 +782,70 @@ function capacityDetails(task) {
   return box;
 }
 
-function detail(task) {
+const sameText = (a, b) => String(a || '').trim().replace(/[.!\s]+$/, '').toLowerCase() === String(b || '').trim().replace(/[.!\s]+$/, '').toLowerCase();
+
+/** The task's facts and links, last and small: who built it, tokens, cost, the code, the session and a link to the task. */
+function detailFoot(task) {
+  const foot = el('div', '', 'detail-foot');
+  const tokens = Number.isFinite(task.tokens) ? compact.format(task.tokens) + ' tokens' : '';
+  const cost = task.costText ? task.costText + (['needs', 'merging', 'queued'].includes(task.station) ? ' est.' : '') : '';
+  const facts = [workerLabel(task), tokens, cost].filter(Boolean).join(' · ');
+  if (facts) foot.append(el('span', facts, 'foot-facts'));
+  const pr = link('Code ↗', task.pr, 'github.com');
+  if (pr) {
+    pr.setAttribute('aria-label', 'Open the pull request on GitHub');
+    foot.append(pr);
+  }
+  const session = sessionUrl(task);
+  if (session && task.station !== 'building') {
+    const anchor = el('a', 'Session ↗');
+    anchor.href = session.href;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    foot.append(anchor);
+  }
+  const reference = referenceForTask(task);
+  if (reference) {
+    const url = new URL('/', location.origin);
+    url.searchParams.set('task', reference);
+    const copy = el('button', 'Copy link', 'foot-link');
+    copy.type = 'button';
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(url.href);
+        toast('Task link copied');
+      } catch {
+        toast('Copy the task link from the address bar');
+      }
+    };
+    foot.append(copy);
+  }
+  return foot.childElementCount ? foot : null;
+}
+
+/** Your request, in the conversation. Left out when it only repeats the title. */
+function requestItem(task, request) {
+  const blocks = taskTextBlocks(request.body);
+  if (blocks.every(block => block.kind === 'text') && sameText(blocks.map(block => block.text).join(' '), task.title)) return null;
+  const item = el('li', '', 'you');
+  const head = el('header');
+  head.append(el('strong', 'You'), el('small', request.createdAt ? time.format(new Date(request.createdAt)) : ''));
+  item.append(head, ...proofNodes(blocks.map(block => ({block}))));
+  return item;
+}
+
+/**
+ * The task, top to bottom: title, what changed, status, conversation, then facts and links.
+ * staged: the proof is drawn large beside or above this, so it is left out here.
+ */
+function detail(task, {staged = false} = {}) {
   const cached = loadTaskDetails(task);
   if (cached?.detail) task = {...task, conversation: cached.detail.conversation,
     review:task.review && {...(cached.detail.review?.id===task.review.id?cached.detail.review:{}),...task.review}};
   const nodes = [];
-  const head = el('div');
-  const tokens = Number.isFinite(task.tokens) ? compact.format(task.tokens) + ' tokens' : '';
-  const meta = el('div', [taskLabel(task), task.project].filter(Boolean).join(' · '), 'meta-line');
-  const extra = [workerLabel(task), tokens].filter(Boolean).join(' · ');
-  if (extra) meta.append(el('span', ' · ' + extra, 'meta-extra'));
-  head.className = 'detail-head';
-  head.append(meta, el('h2', task.title, 'detail-title'));
+  const head = el('div', '', 'detail-head');
+  head.append(el('div', [taskLabel(task), task.project].filter(Boolean).join(' · '), 'meta-line'), el('h2', task.title, 'detail-title'));
   nodes.push(head);
-  const reference = referenceForTask(task);
-  if (reference) {
-    const permalink = el('div', '', 'task-permalink');
-    const url = new URL('/', location.origin);
-    url.searchParams.set('task', reference);
-    const address = el('input');
-    address.type = 'url';
-    address.value = url.href;
-    address.readOnly = true;
-    address.setAttribute('aria-label', 'Task URL');
-    const copy = el('button', 'Copy task link');
-    copy.type = 'button';
-    const feedback = el('small', '', 'quiet');
-    feedback.setAttribute('role', 'status');
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(url.href);
-        feedback.textContent = 'Link copied.';
-      } catch {
-        address.focus();
-        address.select();
-        feedback.textContent = 'The URL is selected. Copy it from the field.';
-      }
-    };
-    permalink.append(address, copy, feedback);
-    nodes.push(permalink);
-  }
-  const {request, rest} = requestOf(task);
-  if (request) {
-    const box = el('div', '', 'request');
-    const top = el('div', '', 'request-head');
-    // The factory has one owner, who writes every request.
-    top.append(el('span', 'REQUEST', 'label'), el('small', ['You', request.createdAt && clock.format(new Date(request.createdAt))].filter(Boolean).join(' · ')));
-    if (task.costText) {
-      const cost = el('b', task.costText, task.station === 'building' ? 'desktop-only' : '');
-      if (['needs', 'merging', 'queued'].includes(task.station)) cost.append(el('span', ' est.', 'desktop-only'));
-      top.append(cost);
-    }
-    box.append(top);
-    box.append(...proofNodes(taskTextBlocks(request.body).map(block => ({block}))));
-    nodes.push(box);
-  }
   const triage = task.triage;
   if (triage && ['queued','building','needs'].includes(task.station) && !task.review) {
     const effort = triage.effort ? triage.effort + ' effort' : 'effort unknown';
@@ -644,41 +854,38 @@ function detail(task) {
     nodes.push(el('p', summary.join(' · '), 'quiet'));
   }
   if (task.capacityWait) nodes.push(capacityDetails(task));
-  const links = el('div', '', 'links');
-  const pr = link('PR ↗', task.pr, 'github.com');
   if (task.review) {
     const proof = parseProof(task.review.proof, task.review.summary);
-    const entries = proofEntries(proof);
-    if (!proof.before.length) ui.side = 'after';
-    if (proof.summary) {
-      const summary = el('p', '', 'summary');
-      summary.append(el('strong', 'Factory: ', 'mobile-only'), proof.summary);
-      nodes.push(summary);
+    const notes = [...proof.before, ...proof.after].filter(block => block.kind === 'text');
+    if (proof.summary || notes.length) {
+      const changed = el('section', '', 'changed');
+      changed.append(el('div', 'WHAT CHANGED', 'label'));
+      if (proof.summary) changed.append(el('p', proof.summary, 'summary'));
+      changed.append(...notes.map(block => el('p', block.text, 'summary quiet')));
+      nodes.push(changed);
     }
-    const row = el('div', '', 'sides-row');
-    if (proof.before.length) {
-      const sides = el('div', '', 'sides');
-      sides.setAttribute('role', 'group');
-      sides.setAttribute('aria-label', 'Proof side');
-      for (const [side, label] of [['before', 'Before'], ['after', 'After']]) {
-        const count = proof[side].filter(block => block.kind !== 'text').length;
-        const button = el('button', count ? label + ' · ' + count : label);
-        button.type = 'button';
-        button.dataset.side = side;
-        button.setAttribute('aria-pressed', String(ui.side === side));
-        button.onclick = () => { ui.side = side; ui.showProof = true; drawDetailViews(); ui.showProof = false; };
-        sides.append(button);
-      }
-      row.append(sides, el('kbd', 'B'));
+    if (task.station === 'needs' && task.commentPending) nodes.push(el('p', 'Changes requested. Waiting for the runner to pick them up.', 'quiet'));
+    const media = reviewMedia(task);
+    if (!staged && media.length) {
+      // The docked sidebar shows a preview; the review opens with the proof full size.
+      const index = pickFor(task, media);
+      const peek = el('button', '', 'proof-peek');
+      peek.type = 'button';
+      const frame = el('span', '', 'proof-peek-frame');
+      const shown = media.find(entry => pinnable(entry.block) && entry.side === media[index].side) || media.find(entry => pinnable(entry.block));
+      if (shown) {
+        const image = el('img');
+        image.src = shown.block.src;
+        image.alt = '';
+        image.referrerPolicy = 'no-referrer';
+        frame.append(image);
+      } else frame.append(el('span', '▶', 'thumb-icon'));
+      const text = el('span', '', 'proof-peek-text');
+      text.append(el('strong', media.length === 1 ? '1 proof' : media.length + ' proofs'), el('small', 'Open review ⤢'));
+      peek.append(frame, text);
+      peek.onclick = () => openTaskPopup();
+      nodes.push(peek);
     }
-    if (task.station === 'needs') {
-      if (pr) row.append(pr);
-      if (task.commentPending) nodes.push(el('p', 'Changes requested. Waiting for the runner to pick them up.', 'quiet'));
-    }
-    if (row.childElementCount) nodes.push(row);
-    const current = ui.side === 'before' ? 'Before' : 'After';
-    const visible = entries.filter(entry => entry.side === current);
-    nodes.push(...proofStage(entries, visible, task.key + current));
   }
   if (task.station === 'building' && !task.errored && (task.worker || !task.capacityWait)) {
     const worker = el('div', '', 'worker-card');
@@ -714,7 +921,7 @@ function detail(task) {
     const descriptions = {
       'Approval queued': 'Your approval is queued for the runner.',
       'Retrying': 'Your approval is recorded. Factory will retry automatically.',
-      'Checks failed': 'Open the PR to see which checks failed. Factory will continue when the checks pass.',
+      'Checks failed': 'Open the code to see which checks failed. Factory will continue when the checks pass.',
       'Waiting for checks': 'Your approval is recorded. Factory is waiting for GitHub checks.',
       'Merging': 'The checks passed. Factory is merging the approved revision.'
     };
@@ -728,10 +935,6 @@ function detail(task) {
   } else if (task.station === 'done' && task.completedAt) {
     nodes.push(el('p', 'Merged ' + ago(task.completedAt) + (task.platform ? ' · built with ' + task.platform : ''), 'quiet'));
   }
-  if ((task.station !== 'needs' || !task.review) && pr) {
-    links.append(pr);
-    nodes.push(links);
-  }
   if (cached && !cached.detail) {
     if (cached.error) {
       const retry = el('button', 'Retry task details', 'btn');
@@ -740,15 +943,20 @@ function detail(task) {
       nodes.push(retry);
     } else nodes.push(el('p', 'Loading task details…', 'quiet'));
   }
+  const {request, rest} = requestOf(task);
   const feed = rest.filter(entry => entry.body !== task.review?.proof);
   const pending = pendingComment(task);
   if (pending) feed.push({...pending, pending: true});
-  if (feed.length) {
+  const first = request && requestItem(task, request);
+  if (first || feed.length) {
     const list = el('ol', '', 'feed');
     list.setAttribute('aria-label', 'Conversation');
+    if (first) list.append(first);
     list.append(...feed.map(message));
     nodes.push(el('div', 'CONVERSATION', 'label'), list);
   }
+  const foot = detailFoot(task);
+  if (foot) nodes.push(foot);
   return nodes;
 }
 
@@ -763,17 +971,21 @@ const canReply = task => task?.replyId && (task.errored || task.status === 'Need
 let panelKey;
 function drawPanel() {
   const task = selectedTask();
-  $('panel-expand').hidden = !task && !$('task-popup').open;
+  const popup = $('task-popup');
+  $('panel-expand').hidden = !task && !popup.open;
   const color = task ? stationInfo[task.station].color : 'var(--faint)';
   $('panel-dot').style.setProperty('--c', color);
   $('panel-dot').classList.toggle('pulse', task?.station === 'needs');
   $('panel-mode').textContent = task?.status === 'Needs Input' ? 'Needs input' : task ? (task.linkedOnly ? task.status : modes[task.station]) : 'Nothing selected';
   const list = needs();
   $('panel-pos').textContent = task?.station === 'needs' ? (list.indexOf(task) + 1) + ' of ' + list.length : '';
+  // In the popup, a task with proof opens as a review: the proof fills the screen and the task sits in the sidebar.
+  const staged = Boolean(popup.open && task && drawStage(task, $('review-stage')));
+  if (!staged) drawStage(null, $('review-stage'));
+  popup.classList.toggle('staged', staged);
   const body = $('panel-body');
   const scroll = task?.key === panelKey ? body.scrollTop : 0;
-  detailHost = body;
-  if (task) body.replaceChildren(...detail(task));
+  if (task) body.replaceChildren(...detail(task, {staged}));
   else body.replaceChildren(el('p', snapshot?.synced ? (taskReference() ? 'This task is unavailable.' : 'Pick a card with the arrow keys or click one.') : 'Waiting for the first runner sync.', 'quiet'));
   body.scrollTop = scroll;
   if (task?.key !== panelKey) {
@@ -782,18 +994,36 @@ function drawPanel() {
     ui.cancelArmed = null;
   }
   panelKey = task?.key;
+  const composer = $('composer');
+  composer.hidden = !(canReview(task) || canReply(task));
+  $('pin-notes').replaceChildren(...pinList(task));
+  drawComposer();
+}
+
+/** One clear next step: Approve & merge, until notes are written; then Send changes. */
+function drawComposer() {
+  const task = selectedTask();
   const replying = canReply(task);
   const composer = $('composer');
-  composer.hidden = !(canReview(task) || replying);
+  const approve = composer.querySelector('[value="approve"]');
   const comment = composer.querySelector('[value="comment"]');
-  comment.firstChild.textContent = replying ? (task.errored ? 'Reply & retry ' : 'Send reply ') : 'Request changes ';
-  composer.querySelector('[value="approve"]').hidden = Boolean(replying);
-  $('note').placeholder = replying ? 'What should the runner know?  R to focus · ⌘Enter send' : 'What should change?  R to focus · ⌘Enter send';
+  const notes = pinsOf(task).length + ($('note').value.trim() ? 1 : 0);
+  const changes = !replying && notes > 0;
+  comment.hidden = !replying && !changes;
+  comment.classList.toggle('primary', Boolean(replying || changes));
+  comment.firstChild.textContent = replying ? (task.errored ? 'Reply & retry ' : 'Send reply ') :
+    notes === 1 ? 'Send 1 change ' : 'Send ' + notes + ' changes ';
+  approve.hidden = Boolean(replying);
+  approve.classList.toggle('primary', !changes);
+  approve.firstChild.textContent = changes ? 'Approve anyway ' : 'Approve & merge ';
+  approve.querySelector('kbd').hidden = changes;
+  $('note').placeholder = replying ? 'What should the runner know?' : pinsOf(task).length ? 'Anything else?' :
+    reviewMedia(task).some(entry => pinnable(entry.block)) ? 'Ask for changes, or press C to pin a note on the proof' : 'Ask for changes';
   const cancel = $('cancel');
   cancel.hidden = Boolean(replying);
   const armed = ui.cancelArmed === task?.key;
   cancel.classList.toggle('armed', armed);
-  cancel.firstChild.textContent = armed ? 'Press X again ' : 'Cancel ';
+  cancel.firstChild.textContent = armed ? 'Press X again to cancel ' : 'Cancel task ';
 }
 // ---------- Capacity ----------
 const toneColor = {healthy: 'var(--teal)', watch: 'var(--amber)', critical: 'var(--red)', neutral: 'var(--quiet)'};
@@ -1156,8 +1386,8 @@ function openSheet(key) {
 
 function showTaskSheet(key) {
   ui.sheetKey = key;
-  ui.side = 'after';
   ui.replying = false;
+  ui.sheetExpanded = false;
   drawSheet();
   if (!$('detail-sheet').open) {
     $('detail-sheet').showModal();
@@ -1179,64 +1409,93 @@ function drawSheet() {
   close.setAttribute('aria-label', 'Close');
   close.onclick = () => sheet.close();
   const list = needs();
-  // Review is a tall sheet with a header; every other task is a short sheet with a grab handle.
+  // Review: the proof fills the screen with the task in a card below. Every other task is a short sheet with a grab handle.
   const compact = task.station !== 'needs';
   sheet.classList.toggle('compact', compact);
-  const session = sessionUrl(task);
+  const staged = !compact && drawStage(task, $('sheet-stage'));
+  if (!staged) drawStage(null, $('sheet-stage'));
+  sheet.classList.toggle('staged', staged);
+  sheet.classList.toggle('expanded', Boolean(staged && ui.sheetExpanded));
   if (compact) head.replaceChildren(el('span', '', 'grab'));
   else head.replaceChildren(close, el('span', 'REVIEW · ' + (list.indexOf(task) + 1) + ' of ' + list.length, 'label'));
-  if (session && !compact) {
-    const anchor = el('a', 'Session ↗');
-    anchor.href = session.href;
-    anchor.target = '_blank';
-    anchor.rel = 'noopener noreferrer';
-    head.append(anchor);
-  }
-  const pr = link('PR ↗', task.pr, 'github.com');
-  if (pr && !compact) head.append(pr);
+  const grab = $('sheet-grab');
+  grab.hidden = !staged;
+  grab.setAttribute('aria-expanded', String(Boolean(ui.sheetExpanded)));
+  grab.setAttribute('aria-label', ui.sheetExpanded ? 'Show the proof' : 'Show task details');
   const body = $('sheet-body');
   const scroll = body.dataset.key === task.key ? body.scrollTop : 0;
   const draft = body.dataset.key === task.key ? $('sheet-reply')?.value : undefined;
-  detailHost = body;
-  body.replaceChildren(...detail(task));
+  body.replaceChildren(...detail(task, {staged}));
   body.dataset.key = task.key;
   body.scrollTop = scroll;
   const actions = $('sheet-actions');
   actions.className = 'sheet-actions';
   actions.replaceChildren();
   const replyToRunner = canReply(task);
-  if (canReview(task) || replyToRunner) {
+  const reviewing = canReview(task);
+  if (reviewing || replyToRunner) {
+    const pins = pinsOf(task);
+    let reply;
     if (ui.replying) {
-      const reply = el('textarea', '', 'sheet-reply');
-      reply.rows = 3;
+      const compose = el('div', '', 'sheet-compose');
+      if (pins.length) {
+        const notes = el('ul', '', 'pin-notes');
+        notes.append(...pinList(task));
+        compose.append(notes);
+      }
+      reply = el('textarea', '', 'sheet-reply');
+      reply.rows = 2;
       reply.maxLength = 4000;
-      reply.placeholder = replyToRunner ? 'What should the runner know?' : 'What should change? Use the mic to dictate.';
+      reply.placeholder = replyToRunner ? 'What should the runner know?' : pins.length ? 'Anything else?' :
+        reviewMedia(task).some(entry => pinnable(entry.block)) ? 'Tap the proof to pin a note, or type here' : 'What should change?';
       reply.setAttribute('aria-label', replyToRunner ? 'Reply to the runner' : 'Requested changes');
       reply.id = 'sheet-reply';
-      body.append(reply);
-      if (draft === undefined) requestAnimationFrame(() => reply.focus());
-      else reply.value = draft;
+      compose.append(reply);
+      actions.append(compose);
+      if (draft !== undefined) reply.value = draft;
+      else if (replyToRunner || !reviewMedia(task).some(entry => pinnable(entry.block))) requestAnimationFrame(() => reply.focus());
     }
-    const changes = el('button', ui.replying ? 'Send' : replyToRunner ? 'Reply' : 'Changes', replyToRunner ? 'btn primary' : 'btn');
-    changes.type = 'button';
-    changes.onclick = () => {
-      if (!ui.replying) { ui.replying = true; return drawSheet(); }
-      const note = $('sheet-reply')?.value.trim();
-      if (!note) return $('sheet-reply')?.focus();
+    const count = () => pins.length + (reply?.value.trim() ? 1 : 0);
+    const sendLabel = () => replyToRunner ? 'Send' : count() === 1 ? 'Send 1 change' : count() ? 'Send ' + count() + ' changes' : 'Send';
+    const send = () => {
+      const note = reply?.value.trim() || '';
+      if (!note && !(reviewing && pins.length)) return reply ? reply.focus() : undefined;
       review(task, 'comment', note, 'left');
     };
-    const approve = el('button', ui.replying ? 'Cancel' : 'Approve & merge', 'btn primary');
-    approve.type = 'button';
-    approve.onclick = () => {
-      if (ui.replying) { ui.replying = false; return drawSheet(); }
-      review(task, 'approve', '', 'right');
-    };
-    actions.append(changes);
-    if (!replyToRunner || ui.replying) actions.append(approve);
-  } else if (task.station === 'building' && session) {
+    const secondary = el('button', '', 'btn');
+    secondary.type = 'button';
+    const primary = el('button', '', 'btn primary');
+    primary.type = 'button';
+    if (ui.replying) {
+      secondary.textContent = 'Cancel';
+      secondary.onclick = () => { ui.replying = false; ui.pinMode = false; ui.pinDraft = null; drawSheet(); };
+      primary.textContent = sendLabel();
+      primary.onclick = send;
+      if (reply) reply.oninput = () => { primary.textContent = sendLabel(); };
+    } else if (replyToRunner) {
+      primary.textContent = 'Reply';
+      primary.onclick = () => { ui.replying = true; drawSheet(); };
+    } else if (pins.length) {
+      secondary.textContent = 'Approve anyway';
+      secondary.onclick = () => review(task, 'approve', '', 'right');
+      primary.textContent = sendLabel();
+      primary.onclick = send;
+    } else {
+      secondary.textContent = '✎ Note';
+      secondary.onclick = () => {
+        ui.replying = true;
+        if (reviewMedia(task).length) ui.pinMode = true;
+        drawSheet();
+      };
+      primary.textContent = 'Approve & merge';
+      primary.onclick = () => review(task, 'approve', '', 'right');
+    }
+    if (secondary.textContent) actions.append(secondary);
+    actions.append(primary);
+  } else if (task.station === 'building' && sessionUrl(task)) {
     actions.classList.add('stack');
     const take = el('a', 'Take control · open in T3 ↗', 'btn primary');
-    take.href = session.href;
+    take.href = sessionUrl(task).href;
     take.target = '_blank';
     take.rel = 'noopener noreferrer';
     actions.append(take);
@@ -1300,10 +1559,7 @@ function selectFromAddress() {
 }
 
 function select(key) {
-  if (ui.selected !== key) {
-    ui.side = 'after';
-    ui.cancelArmed = null;
-  }
+  if (ui.selected !== key) ui.cancelArmed = null;
   ui.selected = key;
   const task = selectedTask();
   if (task) ui.column = ORDER.indexOf(task.station);
@@ -1367,6 +1623,8 @@ let reviewBusy = false;
 async function review(task, action, note, fly) {
   const replyToRunner = action === 'comment' && canReply(task);
   if (reviewBusy || !(action === 'withdraw' ? canWithdraw(task) : canReview(task) || replyToRunner)) return;
+  if (action === 'comment' && !replyToRunner) note = changesNote(task, note);
+  if (note.length > 4000) return toast('Notes are too long. Keep them under 4,000 characters.');
   if (action === 'comment' && !note) {
     $('note').focus();
     return toast(replyToRunner ? 'Write a reply first' : 'Write what should change first');
@@ -1388,6 +1646,9 @@ async function review(task, action, note, fly) {
       savePendingApprovals();
     }
     reviewAttempt = null;
+    if (task.review?.id && action !== 'withdraw') drafts.delete(task.review.id);
+    ui.pinMode = false;
+    ui.pinDraft = null;
     if (action === 'withdraw') {
       delete pendingApprovals[task.id];
       savePendingApprovals();
@@ -1421,6 +1682,7 @@ $('composer').addEventListener('submit', event => {
   if (action === 'cancel') return armCancel();
   review(task, action, $('note').value.trim());
 });
+$('note').addEventListener('input', drawComposer);
 $('note').addEventListener('keydown', event => {
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
@@ -1707,8 +1969,8 @@ async function refresh() {
 // ---------- Keyboard ----------
 const helpGroups = [
   ['MOVE', [['← →', 'Column'], ['↑ ↓', 'Card'], ['1–5', 'Jump to column'], ['J / K', 'Next / prev needs-you'], ['T V M', 'Tokens · Velocity · Routing'], ['P', 'Show / hide panel']]],
-  ['ACT', [['⌘K', 'New task'], ['A', 'Approve & merge'], ['R  ⏎', 'Request changes'], ['⌘⏎', 'Send'], ['O', 'Open live session'], ['X X', 'Cancel request']]],
-  ['PROOF', [['B', 'Before ↔ after'], ['← →', 'Browse in proof viewer'], ['+ − 0', 'Zoom or fit in proof viewer'], ['S', 'Sound on / off'], ['Esc', 'Close / leave field']]]
+  ['ACT', [['⌘K', 'New task'], ['A', 'Approve & merge'], ['R  ⏎', 'Write changes'], ['C', 'Pin a note on the proof'], ['⌘⏎', 'Send'], ['O', 'Open live session'], ['X X', 'Cancel request']]],
+  ['PROOF', [['B', 'Before ↔ after'], ['← →', 'Browse proof in a review'], ['+ − 0', 'Zoom or fit in proof viewer'], ['S', 'Sound on / off'], ['Esc', 'Close / leave field']]]
 ];
 $('help-grid').replaceChildren(...helpGroups.map(([name, keys]) => {
   const group = el('div');
@@ -1742,15 +2004,20 @@ document.addEventListener('keydown', event => {
   if (/^[tvm]$/i.test(key)) return openInsights({t: 'tokens', v: 'velocity', m: 'routing'}[key.toLowerCase()]);
   if ($('help').open || $('insights').open || !snapshot) return;
   const task = selectedTask();
+  // In a review, the arrow keys browse the proof.
+  const staged = $('task-popup').open && $('task-popup').classList.contains('staged');
   switch (key) {
     case 's': ui.sound = !ui.sound; localStorage.setItem('factory-sound', ui.sound ? 'on' : 'off'); return drawHeader();
-    case 'ArrowLeft': case 'h': event.preventDefault(); return nav(-1, 0);
-    case 'ArrowRight': case 'l': event.preventDefault(); return nav(1, 0);
+    case 'ArrowLeft': case 'h': event.preventDefault(); return staged ? stepProof(task, -1) : nav(-1, 0);
+    case 'ArrowRight': case 'l': event.preventDefault(); return staged ? stepProof(task, 1) : nav(1, 0);
     case 'ArrowUp': event.preventDefault(); return nav(0, -1);
     case 'ArrowDown': event.preventDefault(); return nav(0, 1);
     case 'j': return needNav(1);
     case 'k': return needNav(-1);
-    case 'a': if (canReview(task)) review(task, 'approve', ''); return;
+    case 'a':
+      if (!canReview(task)) return;
+      if (pinsOf(task).length || $('note').value.trim()) return toast('Send your notes, or choose Approve anyway');
+      review(task, 'approve', ''); return;
     case 'r': case 'Enter':
       if (!ui.panel) { ui.panel = true; drawHeader(); }
       if (canReview(task) || canReply(task)) { event.preventDefault(); $('note').focus(); }
@@ -1761,7 +2028,8 @@ document.addEventListener('keydown', event => {
       ui.panel = !ui.panel;
       return drawHeader();
     case 'o': { const session = task && sessionUrl(task); if (session) window.open(session.href, '_blank', 'noopener'); return; }
-    case 'b': if (task?.review) { ui.side = ui.side === 'after' ? 'before' : 'after'; drawPanel(); } return;
+    case 'b': return flipSide(task);
+    case 'c': if ($('task-popup').classList.contains('staged')) togglePins(task); return;
     default:
       if (/^[1-5]$/.test(key)) jump(Number(key) - 1);
   }
@@ -1778,15 +2046,19 @@ function openTaskPopup(fromCard = false) {
   const dialog = $('task-popup');
   if (dialog.open) return dialog.close();
   popupOpenedFromCard = fromCard;
-  dialog.append($('panel'));
+  dialog.append($('review-stage'), $('panel'));
   $('panel-expand').textContent = 'Back to board';
   dialog.showModal();
+  drawPanel();
   $('panel-expand').focus({preventScroll: true});
 }
 $('panel-expand').onclick = () => openTaskPopup();
 $('task-popup').addEventListener('close', () => {
   const button = $('panel-expand');
   $('task-popup').before($('panel'));
+  ui.pinMode = false;
+  ui.pinDraft = null;
+  drawPanel();
   button.textContent = 'Open task';
   button.hidden = !selectedTask();
   if (desktop.matches && ui.panel) {
@@ -1810,7 +2082,10 @@ $('detail-sheet').addEventListener('close', () => {
   if (ui.sheetKey) writeTaskReference(null, {replace: true});
   ui.sheetKey = null;
   ui.replying = false;
+  ui.pinMode = false;
+  ui.pinDraft = null;
 });
+$('sheet-grab').onclick = () => { ui.sheetExpanded = !ui.sheetExpanded; drawSheet(); };
 window.addEventListener('popstate', () => {
   if (!snapshot) return;
   ui.selected = null;
