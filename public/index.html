@@ -77,16 +77,17 @@
       </div>
       <div class="panel-body" id="panel-body"></div>
       <form class="composer" id="composer" hidden>
-        <textarea name="note" id="note" rows="2" maxlength="4000" placeholder="What should change?  R to focus · ⌘Enter send"></textarea>
+        <ul class="pin-notes" id="pin-notes" aria-label="Pinned notes"></ul>
+        <textarea name="note" id="note" rows="2" maxlength="4000" aria-label="Requested changes" placeholder="Ask for changes"></textarea>
         <p class="form-error" id="review-error" role="alert"></p>
         <div class="composer-actions">
+          <button class="btn primary" type="submit" value="comment" hidden>Send changes <kbd>⌘↵</kbd></button>
           <button class="btn primary" type="submit" value="approve">Approve &amp; merge <kbd>A</kbd></button>
-          <button class="btn" type="submit" value="comment">Request changes <kbd>R</kbd></button>
-          <button class="btn danger" type="submit" value="cancel" id="cancel">Cancel <kbd>X</kbd></button>
+          <button class="btn danger" type="submit" value="cancel" id="cancel">Cancel task <kbd>X</kbd></button>
         </div>
       </form>
     </aside>
-    <dialog class="task-popup" id="task-popup" aria-label="Task details"></dialog>
+    <dialog class="task-popup" id="task-popup" aria-label="Task details"><section class="review-stage" id="review-stage" aria-label="Proof"></section></dialog>
   </div>
 
   <footer class="dock" id="dock">
@@ -140,11 +141,13 @@
 
 <dialog class="sheet detail-sheet" id="detail-sheet" aria-label="Task">
   <div class="sheet-head" id="sheet-head"></div>
-  <div class="sheet-body" id="sheet-body" tabindex="-1" autofocus></div>
-  <div class="sheet-composer" id="sheet-composer" hidden>
-    <textarea id="sheet-reply" rows="3" maxlength="4000" placeholder="What should change?"></textarea>
+  <section class="sheet-stage" id="sheet-stage" aria-label="Proof"></section>
+  <div class="sheet-card">
+    <button class="sheet-grab" id="sheet-grab" type="button" hidden></button>
+    <div class="sheet-body" id="sheet-body" tabindex="-1" autofocus></div>
+    <div class="sheet-composer" id="sheet-composer" hidden><textarea id="sheet-reply" rows="3" maxlength="4000" placeholder="What should change?"></textarea></div>
+    <div class="sheet-actions" id="sheet-actions"></div>
   </div>
-  <div class="sheet-actions" id="sheet-actions"></div>
 </dialog>
 
 <dialog class="proof-viewer" id="proof-viewer" aria-labelledby="proof-title">

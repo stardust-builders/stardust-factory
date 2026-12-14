@@ -11,10 +11,10 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(*args, capture=False, env=None):
+def run(*args, capture=False, env=None, input=None):
     return subprocess.run(
         args, cwd=ROOT, check=True, text=True,
-        stdout=subprocess.PIPE if capture else None, env=env,
+        stdout=subprocess.PIPE if capture else None, env=env, input=input,
     ).stdout
 
 
@@ -114,7 +114,9 @@ def release(target, team, sha, allow_promotion):
             or parsed.path or parsed.query or parsed.fragment):
         raise RuntimeError("Vercel did not return a deployment URL")
     deployment = vercel_api(f"/v13/deployments/{staged['id']}")
-    if (deployment["projectId"] != target["project"] or deployment["readyState"] != "READY"
+    if (deployment["id"] != staged["id"] or deployment.get("url") != parsed.netloc
+            or deployment["projectId"] != target["project"]
+            or deployment["readyState"] != "READY"
             or deployment.get("readySubstate") != "STAGED" or deployment["target"] != "production"
             or deployment.get("meta", {}).get("releaseCommit") != sha):
         raise RuntimeError(f"Staged deployment identity or state did not match for {target['host']}")
@@ -129,8 +131,11 @@ def release(target, team, sha, allow_promotion):
     summary(f"- {target['host']} staged and verified at [{sha[:7]}]({url}).")
     if not allow_promotion():
         return
-    run("vercel", "promote", url, "--yes", env=env)
-    for _ in range(15):
+    # Promote the verified deployment without the promote command's user lookup.
+    run("vercel", "api",
+        f"/v10/projects/{target['project']}/promote/{deployment['id']}?teamId={team}",
+        "-X", "POST", "--input", "-", "--silent", env=env, input="{}")
+    for _ in range(60):
         live = production(target["host"])
         if live["id"] == deployment["id"] and live.get("readySubstate") == "PROMOTED":
             smoke(target)
