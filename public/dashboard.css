@@ -394,7 +394,11 @@ dialog[open]{animation:p2In .2s ease-out}
 .sheet-actions .btn{min-height:54px;border-radius:16px;padding:0 18px}
 .sheet-actions .btn.primary{font-size:16px;font-weight:800;box-shadow:0 10px 30px #b6a5ff40;text-decoration:none;display:grid;place-items:center}
 .sheet-actions.stack{flex-direction:column}
-.sheet-reply{resize:none;padding:12px;border:1px solid #b6a5ff88;border-radius:14px;background:var(--bg);font-size:16px}
+/* The reply box is pinned between the scrollable body and the buttons, so background refreshes redraw the task without touching the text being typed. */
+.sheet-composer{flex:none;display:flex;padding:0 16px}
+.sheet-composer[hidden]{display:none}
+.sheet-reply{flex:1;min-height:72px;resize:none;padding:12px;border:1px solid #b6a5ff88;border-radius:14px;background:var(--bg);font-size:16px}
+.detail-sheet.compact .sheet-composer{padding:0 18px}
 
 /* ---------- Phones ---------- */
 @media (max-width:1023px){

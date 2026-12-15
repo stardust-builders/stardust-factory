@@ -965,6 +965,8 @@ function detail(task, {staged = false} = {}) {
 
 // Review ids this tab already acted on, so a cancel cannot be sent twice while the runner catches up.
 const sentReviews = new Set();
+// Unsent reply drafts in the phone sheet, kept per task so switching cards or closing the sheet never loses them.
+const sheetDrafts = new Map();
 const canReview = task => task?.station === 'needs' && task.review && !task.reviewQueued && !task.commentPending &&
   task.status === 'Awaiting Approval' && !sentReviews.has(task.review.id);
 const canWithdraw = task => task?.station === 'merging' && task.canWithdraw && task.review?.id;
@@ -1427,7 +1429,6 @@ function drawSheet() {
   grab.setAttribute('aria-label', ui.sheetExpanded ? 'Show the proof' : 'Show task details');
   const body = $('sheet-body');
   const scroll = body.dataset.key === task.key ? body.scrollTop : 0;
-  const draft = body.dataset.key === task.key ? $('sheet-reply')?.value : undefined;
   body.replaceChildren(...detail(task, {staged}));
   body.dataset.key = task.key;
   body.scrollTop = scroll;
@@ -1435,66 +1436,38 @@ function drawSheet() {
   actions.className = 'sheet-actions';
   actions.replaceChildren();
   const replyToRunner = canReply(task);
-  const reviewing = canReview(task);
-  if (reviewing || replyToRunner) {
-    const pins = pinsOf(task);
-    let reply;
-    if (ui.replying) {
-      const compose = el('div', '', 'sheet-compose');
-      if (pins.length) {
-        const notes = el('ul', '', 'pin-notes');
-        notes.append(...pinList(task));
-        compose.append(notes);
-      }
-      reply = el('textarea', '', 'sheet-reply');
-      reply.rows = 2;
-      reply.maxLength = 4000;
-      reply.placeholder = replyToRunner ? 'What should the runner know?' : pins.length ? 'Anything else?' :
-        reviewMedia(task).some(entry => pinnable(entry.block)) ? 'Tap the proof to pin a note, or type here' : 'What should change?';
-      reply.setAttribute('aria-label', replyToRunner ? 'Reply to the runner' : 'Requested changes');
-      reply.id = 'sheet-reply';
-      compose.append(reply);
-      actions.append(compose);
-      if (draft !== undefined) reply.value = draft;
-      else if (replyToRunner || !reviewMedia(task).some(entry => pinnable(entry.block))) requestAnimationFrame(() => reply.focus());
+  const composer = $('sheet-composer');
+  const reply = $('sheet-reply');
+  const compose = ui.replying && (canReview(task) || replyToRunner);
+  // The composer is pinned outside the scrollable body and is never rebuilt, so a background refresh keeps the keyboard, the caret and the draft in place.
+  const opening = composer.hidden && compose;
+  composer.hidden = !compose;
+  if (compose) {
+    reply.placeholder = replyToRunner ? 'What should the runner know?' : 'What should change? Use the mic to dictate.';
+    reply.setAttribute('aria-label', replyToRunner ? 'Reply to the runner' : 'Requested changes');
+    if (reply.dataset.key !== task.key) {
+      reply.value = sheetDrafts.get(task.key) || '';
+      reply.dataset.key = task.key;
     }
-    const count = () => pins.length + (reply?.value.trim() ? 1 : 0);
-    const sendLabel = () => replyToRunner ? 'Send' : count() === 1 ? 'Send 1 change' : count() ? 'Send ' + count() + ' changes' : 'Send';
-    const send = () => {
-      const note = reply?.value.trim() || '';
-      if (!note && !(reviewing && pins.length)) return reply ? reply.focus() : undefined;
+    if (opening) requestAnimationFrame(() => reply.focus());
+  }
+  if (canReview(task) || replyToRunner) {
+    const changes = el('button', ui.replying ? 'Send' : replyToRunner ? 'Reply' : 'Changes', ui.replying || replyToRunner ? 'btn primary' : 'btn');
+    changes.type = 'button';
+    changes.onclick = () => {
+      if (!ui.replying) { ui.replying = true; return drawSheet(); }
+      const note = reply.value.trim();
+      if (!note && !pinsOf(task).length) return reply.focus();
       review(task, 'comment', note, 'left');
     };
-    const secondary = el('button', '', 'btn');
-    secondary.type = 'button';
-    const primary = el('button', '', 'btn primary');
-    primary.type = 'button';
-    if (ui.replying) {
-      secondary.textContent = 'Cancel';
-      secondary.onclick = () => { ui.replying = false; ui.pinMode = false; ui.pinDraft = null; drawSheet(); };
-      primary.textContent = sendLabel();
-      primary.onclick = send;
-      if (reply) reply.oninput = () => { primary.textContent = sendLabel(); };
-    } else if (replyToRunner) {
-      primary.textContent = 'Reply';
-      primary.onclick = () => { ui.replying = true; drawSheet(); };
-    } else if (pins.length) {
-      secondary.textContent = 'Approve anyway';
-      secondary.onclick = () => review(task, 'approve', '', 'right');
-      primary.textContent = sendLabel();
-      primary.onclick = send;
-    } else {
-      secondary.textContent = '✎ Note';
-      secondary.onclick = () => {
-        ui.replying = true;
-        if (reviewMedia(task).length) ui.pinMode = true;
-        drawSheet();
-      };
-      primary.textContent = 'Approve & merge';
-      primary.onclick = () => review(task, 'approve', '', 'right');
-    }
-    if (secondary.textContent) actions.append(secondary);
-    actions.append(primary);
+    const approve = el('button', ui.replying ? 'Cancel' : 'Approve & merge', ui.replying ? 'btn' : 'btn primary');
+    approve.type = 'button';
+    approve.onclick = () => {
+      if (ui.replying) { ui.replying = false; return drawSheet(); }
+      review(task, 'approve', '', 'right');
+    };
+    actions.append(changes);
+    if (!replyToRunner || ui.replying) actions.append(approve);
   } else if (task.station === 'building' && sessionUrl(task)) {
     actions.classList.add('stack');
     const take = el('a', 'Take control · open in T3 ↗', 'btn primary');
@@ -1509,6 +1482,7 @@ function drawSheet() {
 function flySheet(direction) {
   const sheet = $('detail-sheet');
   if (!sheet.open) return;
+  sheet.style.transform = '';
   sheet.classList.add(direction === 'left' ? 'fly-left' : 'fly-right');
   setTimeout(() => {
     sheet.classList.remove('fly-left', 'fly-right');
@@ -1665,6 +1639,11 @@ async function review(task, action, note, fly) {
     $('note').value = '';
     ui.cancelArmed = null;
     sentReviews.add(reviewId);
+    // The sent reply is picked up by the runner: drop the phone draft and let the keyboard close as the sheet moves on.
+    sheetDrafts.delete(task.key);
+    ui.replying = false;
+    $('sheet-reply').value = '';
+    $('sheet-reply').blur();
     const next = needs().find(item => item.key !== task.key && canReview(item));
     drawAll();
     if (desktop.matches && next) { select(next.key); writeTaskReference(next, {replace: true}); drawAll(); }
@@ -1888,7 +1867,9 @@ function drawAll() {
   drawPanel();
   drawDock();
   drawFloor();
-  if ($('detail-sheet').open) drawSheet();
+  // Keep the active comment and its surrounding card stable during live updates.
+  // The latest task state is still used when the operator sends the comment.
+  if ($('detail-sheet').open && !ui.replying) drawSheet();
   drawInsights();
 }
 
@@ -2080,6 +2061,20 @@ for (const tab of document.querySelectorAll('[data-tab]')) tab.onclick = () => {
 for (const button of document.querySelectorAll('[data-close]')) button.onclick = () => $(button.dataset.close).close();
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+}
+// The phone reply box: keep the draft per task, and lift the sheet above the keyboard, which overlays the layout viewport on phones.
+$('sheet-reply').addEventListener('input', () => {
+  if (ui.sheetKey) sheetDrafts.set(ui.sheetKey, $('sheet-reply').value);
+});
+if (window.visualViewport) {
+  const viewport = window.visualViewport;
+  const liftSheet = () => {
+    const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+    $('detail-sheet').style.transform = document.activeElement === $('sheet-reply') && covered ? 'translateY(' + -covered + 'px)' : '';
+  };
+  viewport.addEventListener('resize', liftSheet);
+  $('sheet-reply').addEventListener('focus', liftSheet);
+  $('sheet-reply').addEventListener('blur', liftSheet);
 }
 $('detail-sheet').addEventListener('close', () => {
   if ($('detail-sheet').open) return;
